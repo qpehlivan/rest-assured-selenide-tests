@@ -1,0 +1,60 @@
+name: SDD Gate
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Require HLD + TECH docs for Tier >= 1 changes
+        env:
+          CHANGE_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          git fetch origin "${{ github.base_ref }}" --depth=1
+          git diff --name-only "origin/${{ github.base_ref }}"...HEAD | bash scripts/check_design_docs.sh
+
+      - name: Run traceability check
+        run: bash scripts/check_traceability.sh
+
+      # ubuntu-latest's default JDK can be older than the pom's release level, so pin one.
+      - name: Set up Java (Maven projects)
+        if: hashFiles('stack-kits/java-maven/pom.xml', 'pom.xml') != ''
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: '**/pom.xml'
+
+      - name: Build & test (java-maven stack-kit)
+        if: hashFiles('stack-kits/java-maven/pom.xml') != ''
+        working-directory: stack-kits/java-maven
+        run: mvn -q -B verify
+
+      - name: Build & test (bootstrapped Maven project)
+        if: hashFiles('pom.xml') != ''
+        run: mvn -q -B verify
+
+      - name: Set up Node (playwright-ts stack-kit)
+        if: hashFiles('stack-kits/playwright-ts/package.json') != ''
+        uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+
+      # The kit ships no tests of its own, so this checks the toolchain (types, lint, format)
+      # without downloading browsers. Projects bootstrapped from it run their tests in
+      # their own .gitlab-ci.yml.
+      - name: Type check, lint & format (playwright-ts stack-kit)
+        if: hashFiles('stack-kits/playwright-ts/package.json') != ''
+        working-directory: stack-kits/playwright-ts
+        run: |
+          npm ci
+          npm run typecheck
+          npm run lint
+          npm run format:check
